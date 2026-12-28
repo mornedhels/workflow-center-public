@@ -49,6 +49,11 @@ on:
         default: true
         type: boolean
         required: false
+      fail-on-new-cves:
+        description: "fail before publishing the tags if docker scout finds new critical or high CVEs compared to the published image, default is `false` (report only)"
+        default: false
+        type: boolean
+        required: false
       scan-category:
         description: "the category for the gh sarif upload"
         type: string
@@ -81,6 +86,8 @@ jobs:
   docker:
     name: Docker Build & Push
     runs-on: ${{ inputs.runner }}
+    env:
+      IMAGE_REPO: ${{ inputs.container-registry }}/${{ inputs.container-registry-user }}/${{ inputs.image-name }}
     steps:
       - uses: actions/checkout@v5
       - name: Set up QEMU
@@ -120,31 +127,65 @@ jobs:
           platforms: ${{ inputs.platform }}
           build-args: ${{ inputs.build-args }}
           tags: ${{ steps.meta.outputs.tags }}
-      - name: Load Docker image (prepare docker scout)
-        if: inputs.docker-scan == true && github.event_name != 'pull_request'
+      - name: Docker push by digest
+        id: push
+        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v6
         with:
           context: ${{ inputs.project-root }}
           file: ${{ inputs.dockerfile }}
-          load: true
-          provenance: false
+          outputs: type=image,name=${{ env.IMAGE_REPO }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+          platforms: ${{ inputs.platform }}
           build-args: ${{ inputs.build-args }}
-          tags: ${{ steps.meta.outputs.tags }}
+      - name: Check published image
+        id: previous
+        if: inputs.docker-scan == true && github.event_name != 'pull_request'
+        env:
+          TAG: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+        run: |
+          if output=$(docker buildx imagetools inspect "$TAG" 2>&1); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$output" == *"${TAG##*/}: not found" ]]; then
+            echo "::notice::$TAG is not published yet, skipping the comparison"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$output"
+            echo "::error::Could not check whether $TAG is published"
+            exit 1
+          fi
       - name: Docker Scout
         if: inputs.docker-scan == true && github.event_name != 'pull_request'
         uses: docker/scout-action@v1
         with:
-          command: cves,compare
-          image: local://${{ fromJSON(steps.meta.outputs.json).tags[0] }}
-          to: registry://${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+          command: ${{ steps.previous.outputs.exists == 'true' && 'cves,compare' || 'cves' }}
+          image: registry://${{ env.IMAGE_REPO }}@${{ steps.push.outputs.digest }}
+          to: ${{ steps.previous.outputs.exists == 'true' && format('registry://{0}', fromJSON(steps.meta.outputs.json).tags[0]) || '' }}
+          exit-on: ${{ inputs.fail-on-new-cves && 'vulnerability' || '' }}
+          only-severities: ${{ inputs.fail-on-new-cves && 'critical,high' || '' }}
           ignore-unchanged: true
           write-comment: false
+      - name: Publish tags
+        id: publish
+        if: github.event_name != 'pull_request'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          args=()
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then
+              args+=(-t "$tag")
+            fi
+          done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" "$IMAGE_REPO@$DIGEST"
       - name: Docker Scout sarif
         if: inputs.docker-scan == true && github.event_name != 'pull_request'
         uses: docker/scout-action@v1
         with:
           command: cves
-          image: local://${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+          image: registry://${{ env.IMAGE_REPO }}@${{ steps.push.outputs.digest }}
           sarif-file: sarif.output.json
           write-comment: false
           summary: false
@@ -161,23 +202,11 @@ jobs:
             )
           ' sarif.output.json > sarif.output.limited.json
       - name: Upload Docker Scout scan results to GitHub Security tab
-        if: always() && inputs.docker-scan == true && github.event_name != 'pull_request' && hashFiles('sarif.output.json') != ''
+        if: always() && steps.publish.outcome == 'success' && inputs.docker-scan == true && github.event_name != 'pull_request' && hashFiles('sarif.output.json') != ''
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: sarif.output.limited.json
           category: ${{ inputs.scan-category }}
-      - name: Docker push
-        if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v6
-        with:
-          context: ${{ inputs.project-root }}
-          file: ${{ inputs.dockerfile }}
-          push: true
-          provenance: mode=max
-          sbom: true
-          platforms: ${{ inputs.platform }}
-          build-args: ${{ inputs.build-args }}
-          tags: ${{ steps.meta.outputs.tags }}
       - name: Debug
         if: always() && inputs.debug == true
         uses: mxschmitt/action-tmate@v3
