@@ -89,7 +89,7 @@ jobs:
     env:
       IMAGE_REPO: ${{ inputs.container-registry }}/${{ inputs.container-registry-user }}/${{ inputs.image-name }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Set up QEMU
         if: ${{ inputs.platform != 'linux/amd64' }}
         uses: docker/setup-qemu-action@v3
