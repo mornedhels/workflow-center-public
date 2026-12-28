@@ -173,7 +173,8 @@ jobs:
           context: ${{ inputs.project-root }}
           file: ${{ inputs.dockerfile }}
           push: true
-          provenance: false
+          provenance: mode=max
+          sbom: true
           platforms: ${{ inputs.platform }}
           build-args: ${{ inputs.build-args }}
           tags: ${{ steps.meta.outputs.tags }}
