@@ -175,6 +175,7 @@ jobs:
           push: true
           provenance: false
           platforms: ${{ inputs.platform }}
+          build-args: ${{ inputs.build-args }}
           tags: ${{ steps.meta.outputs.tags }}
       - name: Debug
         if: always() && inputs.debug == true
