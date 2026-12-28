@@ -32,6 +32,7 @@ jobs:
 | container-registry-user |          | `mornedhels`              | The container registry user to push the image to                             |
 | trivy-scan              |          | `true`                    | Whether to scan the image with trivy                                         |
 | trivy-ignore-unfixed    |          | `true`                    | Whether to ignore unfixed vulnerabilities in trivy                           |
+| fail-on-new-cves        |          | `false`                   | Fail before publishing if Docker Scout finds new critical/high CVEs          |
 | project-root            |          | `.`                       | The root of the project                                                      |
 | runner                  |          | `ubuntu-latest`           | The GitHub runner to use                                                     |
 
